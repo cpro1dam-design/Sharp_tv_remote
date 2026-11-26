@@ -47,7 +47,6 @@ choisis **SmartTube** puis **Toujours**.
 - **Allumer la télé depuis le téléphone** ne marche que si la télé garde le Wi-Fi
   en veille. Sur la télé : *Paramètres → Système → Alimentation* (ou *Réseau*) →
   activer « Allumer via le Wi-Fi / réseau » ou « Veille réseau » si l'option existe.
-- Le clavier envoie les lettres en minuscules.
 - Un raccourci d'appli ne fait rien si l'appli n'est pas installée sur la télé.
 - Quand le volet du clavier est ouvert, les boutons de volume du téléphone règlent le téléphone.
 

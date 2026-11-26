@@ -242,9 +242,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
     }
 
 
-    override fun typeText(text: String) = send { r ->
-        text.forEach { c -> KeyCodes.forChar(c)?.let { r.sendKey(it) } }
-    }
+    override fun typeText(text: String) = send { it.sendText(text) }
 
     private fun send(action: (RemoteClient) -> Unit) {
         val r = remote

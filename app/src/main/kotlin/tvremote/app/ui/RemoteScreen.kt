@@ -467,7 +467,7 @@ private fun KeyboardSheet(vm: RemoteActions, onDismiss: () -> Unit) {
         ) {
             Text(
                 "Sélectionne d'abord un champ de texte sur la télé (recherche, mot de passe Wi-Fi…), " +
-                    "puis tape ici. Les lettres sont envoyées en minuscules.",
+                    "puis tape ici et appuie sur Envoyer.",
                 color = Palette.Muted, fontSize = 13.sp,
             )
             OutlinedTextField(

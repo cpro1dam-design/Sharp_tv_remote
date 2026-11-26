@@ -42,6 +42,14 @@ class RemoteClient(
     @Volatile private var socket: SSLSocket? = null
     @Volatile private var closed = false
     private val writeLock = Any()
+    /** Features agreed with the TV: what we want, limited to what it supports. */
+    private var features = WANTED_FEATURES
+
+    // Identify the focused text field on the TV; required to type into it (see [sendText]).
+    @Volatile private var imeCounter = 0L
+    @Volatile private var imeFieldCounter = 0L
+    @Volatile private var hasImeCounter = false
+    @Volatile private var hasImeFieldCounter = false
 
     val isConnected: Boolean get() = socket != null && !closed
 
@@ -61,10 +69,13 @@ class RemoteClient(
             while (true) {
                 val msg = ProtoMessage.parse(Framing.read(s.inputStream))
                 if (msg.has(F_CONFIGURE)) {
-                    val device = msg.message(F_CONFIGURE)?.message(2)
+                    val configure = msg.message(F_CONFIGURE)
+                    val device = configure?.message(2)
                     info = TvInfo(device?.string(1), device?.string(2), device?.string(6))
+                    val supported = configure?.int(1) ?: 0L
+                    features = if (supported != 0L) WANTED_FEATURES and supported.toInt() else WANTED_FEATURES
                     send(ProtoWriter().message(F_CONFIGURE) {
-                        int(1, FEATURES)
+                        int(1, features)
                         message(2) {
                             string(1, "Telephone")
                             string(2, "TelecommandeTV")
@@ -75,7 +86,7 @@ class RemoteClient(
                         }
                     })
                 } else if (msg.has(F_SET_ACTIVE)) {
-                    send(ProtoWriter().message(F_SET_ACTIVE) { int(1, FEATURES) })
+                    send(ProtoWriter().message(F_SET_ACTIVE) { int(1, features) })
                     break
                 } else {
                     handle(msg)
@@ -100,6 +111,24 @@ class RemoteClient(
 
     fun sendKey(keyCode: Int, direction: Int) =
         send(ProtoWriter().message(F_KEY_INJECT) { int(1, keyCode); int(2, direction) })
+
+    /**
+     * Types [text] into the text field focused on the TV, through its input method
+     * (like the official remote app). Key presses are ignored by most search fields.
+     * The text is inserted at the cursor.
+     */
+    fun sendText(text: String) {
+        if (text.isEmpty()) return
+        val length = text.codePointCount(0, text.length)
+        send(ProtoWriter().message(F_IME_BATCH_EDIT) {
+            int(1, imeCounter)
+            int(2, imeFieldCounter)
+            message(3) { // edit_info
+                int(1, 1) // insert
+                message(2) { int(1, length); int(2, length); string(3, text) } // start, end, value
+            }
+        })
+    }
 
     /** Opens an app on the TV from a deep link, e.g. `https://www.youtube.com`. */
     fun openLink(url: String) =
@@ -134,8 +163,23 @@ class RemoteClient(
             msg.has(F_SET_VOLUME_LEVEL) -> msg.message(F_SET_VOLUME_LEVEL)?.let {
                 listener.onVolumeChanged(VolumeInfo(it.int(7).toInt(), it.int(6).toInt(), it.bool(8)))
             }
-            msg.has(F_IME_KEY_INJECT) -> msg.message(F_IME_KEY_INJECT)?.message(1)?.string(12)?.let {
-                listener.onCurrentApp(it)
+            // Sent when the focused app or text field changes.
+            msg.has(F_IME_KEY_INJECT) -> msg.message(F_IME_KEY_INJECT)?.let { inject ->
+                val app = inject.message(1)
+                imeCounter = app?.int(1) ?: 0
+                imeFieldCounter = inject.message(2)?.int(1) ?: 0
+                hasImeCounter = imeCounter != 0L
+                hasImeFieldCounter = imeFieldCounter != 0L
+                app?.string(12)?.let { listener.onCurrentApp(it) }
+            }
+            // Sent when the TV shows its on-screen keyboard.
+            msg.has(F_IME_SHOW_REQUEST) -> msg.message(F_IME_SHOW_REQUEST)?.message(2)?.let { status ->
+                imeFieldCounter = status.int(1)
+                hasImeFieldCounter = true
+            }
+            msg.has(F_IME_BATCH_EDIT) -> msg.message(F_IME_BATCH_EDIT)?.let { edit ->
+                if (!hasImeCounter) imeCounter = edit.int(1)
+                if (!hasImeFieldCounter) imeFieldCounter = edit.int(2)
             }
         }
     }
@@ -152,8 +196,16 @@ class RemoteClient(
         const val DIRECTION_END_LONG = 2
         const val DIRECTION_SHORT = 3
 
-        /** Feature bits we announce: ping, key, power, volume, app link... (same value as the official app). */
-        private const val FEATURES = 622
+        private const val FEATURE_PING = 1
+        private const val FEATURE_KEY = 2
+        private const val FEATURE_IME = 4
+        private const val FEATURE_POWER = 32
+        private const val FEATURE_VOLUME = 64
+        private const val FEATURE_APP_LINK = 512
+
+        /** Voice (8) is left out: with it, the search key would wait for a voice session. */
+        const val WANTED_FEATURES =
+            FEATURE_PING or FEATURE_KEY or FEATURE_IME or FEATURE_POWER or FEATURE_VOLUME or FEATURE_APP_LINK
 
         private const val F_CONFIGURE = 1
         private const val F_SET_ACTIVE = 2
@@ -161,6 +213,8 @@ class RemoteClient(
         private const val F_PING_RESPONSE = 9
         private const val F_KEY_INJECT = 10
         private const val F_IME_KEY_INJECT = 20
+        private const val F_IME_BATCH_EDIT = 21
+        private const val F_IME_SHOW_REQUEST = 22
         private const val F_START = 40
         private const val F_SET_VOLUME_LEVEL = 50
         private const val F_APP_LINK_LAUNCH = 90

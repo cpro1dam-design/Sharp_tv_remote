@@ -81,13 +81,18 @@ class ProtocolTest {
             tv.onKey = { keys += it }
             val ready = CountDownLatch(1)
             val volume = CountDownLatch(1)
+            val app = CountDownLatch(1)
             var tvInfo: TvInfo? = null
             val remote = RemoteClient("127.0.0.1", phone, object : RemoteListener {
                 override fun onReady(info: TvInfo) { tvInfo = info; ready.countDown() }
                 override fun onVolumeChanged(volume: VolumeInfo) {
                     if (volume.level == 12 && volume.max == 100) volumeLatch.countDown()
                 }
+                override fun onCurrentApp(packageName: String) {
+                    if (packageName == "org.smarttube.stable") appLatch.countDown()
+                }
                 private val volumeLatch = volume
+                private val appLatch = app
             }, tv.remotePort)
             remote.connect()
             assertTrue(ready.await(5, TimeUnit.SECONDS))
@@ -97,7 +102,17 @@ class ProtocolTest {
             assertTrue(volume.await(5, TimeUnit.SECONDS))
             tv.awaitKeys(2)
             assertEquals(listOf(KeyCodes.VOLUME_UP, KeyCodes.HOME), keys.toList())
+            // The ping answer comes from the reader thread: give it a moment.
+            val deadline = System.currentTimeMillis() + 5000
+            while (tv.pongs.get() < 1 && System.currentTimeMillis() < deadline) Thread.sleep(20)
             assertTrue(tv.pongs.get() >= 1)
+            assertEquals(RemoteClient.WANTED_FEATURES.toLong(), tv.configuredFeatures)
+            assertEquals(0L, tv.configuredFeatures and 8L) // no voice
+
+            // Text goes through the input method, addressed to the focused field.
+            assertTrue(app.await(5, TimeUnit.SECONDS))
+            remote.sendText("Héllo ça")
+            assertEquals(listOf<Any?>(5L, 9L, 1L, 8L, 8L, "Héllo ça"), tv.typed.poll(5, TimeUnit.SECONDS))
             remote.close()
 
             // An unknown phone is refused.
@@ -126,6 +141,8 @@ private class FakeTv : AutoCloseable {
     val code = java.util.concurrent.LinkedBlockingQueue<String>()
     val pongs = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var onKey: (Int) -> Unit = {}
+    @Volatile var configuredFeatures = -1L
+    val typed = java.util.concurrent.LinkedBlockingQueue<List<Any?>>()
     private val keyCount = java.util.concurrent.Semaphore(0)
 
     val pairingPort get() = pairing.localPort
@@ -200,16 +217,28 @@ private class FakeTv : AutoCloseable {
         val clientKey = s.session.peerCertificates.first().publicKey as RSAPublicKey
         if (clientKey.modulus !in paired) return
         fun send(w: ProtoWriter) = Framing.write(s.outputStream, w.toByteArray())
-        send(ProtoWriter().message(1) { int(1, 622); message(2) { string(1, "FakeTV"); string(2, "Sharp"); string(6, "5.0") } })
-        check(ProtoMessage.parse(Framing.read(s.inputStream)).message(1)!!.int(1) == 622L)
-        send(ProtoWriter().message(2) { int(1, 622) })
+        // Advertise every feature, voice included: the client must not ask for voice.
+        send(ProtoWriter().message(1) { int(1, 1023); message(2) { string(1, "FakeTV"); string(2, "Sharp"); string(6, "5.0") } })
+        configuredFeatures = ProtoMessage.parse(Framing.read(s.inputStream)).message(1)!!.int(1)
+        send(ProtoWriter().message(2) { int(1, 1023) })
         check(ProtoMessage.parse(Framing.read(s.inputStream)).has(2))
+        // A search field gets focus in an app.
+        send(ProtoWriter().message(20) {
+            message(1) { int(1, 5); string(12, "org.smarttube.stable") }
+            message(2) { int(1, 9) }
+        })
         send(ProtoWriter().message(8) { int(1, 7); int(2, 1) })
         send(ProtoWriter().message(50) { int(6, 100); int(7, 12); bool(8, false) })
         while (true) {
             val m = ProtoMessage.parse(Framing.read(s.inputStream))
             when {
                 m.has(9) -> { check(m.message(9)!!.int(1) == 7L); pongs.incrementAndGet() }
+                m.has(21) -> {
+                    val edit = m.message(21)!!
+                    val info = edit.message(3)!!
+                    val status = info.message(2)!!
+                    typed.put(listOf(edit.int(1), edit.int(2), info.int(1), status.int(1), status.int(2), status.string(3)))
+                }
                 m.has(10) -> {
                     val k = m.message(10)!!
                     check(k.int(2) == 3L)
