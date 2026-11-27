@@ -38,8 +38,15 @@ class ClientIdentity(val privateKey: PrivateKey, val certificate: X509Certificat
         return ByteArrayOutputStream().also { ks.store(it, PASSWORD) }.toByteArray()
     }
 
-    /** TLS context presenting this certificate and accepting the TV's self-signed one. */
-    fun sslContext(): SSLContext {
+    /**
+     * TLS context presenting this certificate and accepting the TV's self-signed one.
+     * It is kept so that reconnections can resume the previous TLS session (faster).
+     */
+    fun sslContext(): SSLContext = context
+
+    private val context: SSLContext by lazy { buildContext() }
+
+    private fun buildContext(): SSLContext {
         val keyManager = object : X509ExtendedKeyManager() {
             override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?) = arrayOf(ALIAS)
             override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?) = ALIAS

@@ -58,6 +58,17 @@ class RemoteClient(
 
     val isConnected: Boolean get() = socket != null && !closed
 
+    /** When the TV last sent something (it pings about every 5 s while connected). */
+    @Volatile var lastMessageAt = System.currentTimeMillis()
+        private set
+
+    /**
+     * Connected and heard from recently. After the phone slept, a dead connection can still
+     * look open: this tells it apart, so we reconnect instead of sending into the void.
+     */
+    fun isAlive(silenceMs: Long = 12_000): Boolean =
+        isConnected && System.currentTimeMillis() - lastMessageAt < silenceMs
+
     fun connect(timeoutMs: Int = 6000) {
         val s = try {
             identity.connect(host, port, timeoutMs)
@@ -107,6 +118,7 @@ class RemoteClient(
         }
 
         s.soTimeout = 0
+        lastMessageAt = System.currentTimeMillis()
         listener.onReady(info)
         thread(name = "tv-remote-reader", isDaemon = true) { readLoop(s) }
     }
@@ -151,7 +163,11 @@ class RemoteClient(
     private fun readLoop(s: SSLSocket) {
         var error: Throwable? = null
         try {
-            while (!closed) handle(ProtoMessage.parse(Framing.read(s.inputStream)))
+            while (!closed) {
+                val msg = ProtoMessage.parse(Framing.read(s.inputStream))
+                lastMessageAt = System.currentTimeMillis()
+                handle(msg)
+            }
         } catch (e: Throwable) {
             if (!closed) error = e
         } finally {

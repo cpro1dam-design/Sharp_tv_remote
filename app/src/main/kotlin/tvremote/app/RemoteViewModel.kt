@@ -61,11 +61,15 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
     val state: StateFlow<UiState> = _state
 
     private var identity: ClientIdentity? = null
-    private var remote: RemoteClient? = null
+    @Volatile private var remote: RemoteClient? = null
     private var pairing: PairingClient? = null
     private var discovery: TvDiscovery? = null
     private var connectJob: Job? = null
     private var foreground = false
+    private var idleDisconnect: Job? = null
+    private var reconnectAttempts = 0
+    /** Presses made while not connected, with their time (main thread only). */
+    private val pending = ArrayDeque<Pair<Long, (RemoteClient) -> Unit>>()
 
     private val liveText = LiveText(viewModelScope, io, { remote })
     override val tvText: StateFlow<String> = liveText.text
@@ -84,6 +88,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
 
     fun onForeground() {
         foreground = true
+        idleDisconnect?.cancel()
         when (_state.value.screen) {
             Screen.Remote -> connect()
             Screen.Setup -> startSearch()
@@ -94,7 +99,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
     fun onBackground() {
         foreground = false
         stopSearch()
-        disconnect()
+        // Stay connected for a while: coming back to the remote is then instant.
+        idleDisconnect?.cancel()
+        idleDisconnect = viewModelScope.launch {
+            delay(BACKGROUND_GRACE_MS)
+            disconnect()
+        }
     }
 
     // ---- discovery / setup ----------------------------------------------
@@ -139,28 +149,51 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
 
     override fun connect() {
         val tv = _state.value.tv ?: return
-        if (remote?.isConnected == true || connectJob?.isActive == true) return
+        if (connectJob?.isActive == true) return
+        val current = remote
+        if (current != null) {
+            if (current.isAlive()) return
+            // Looks open but the TV has gone quiet (phone slept, Wi-Fi changed): start over.
+            remote = null
+            viewModelScope.launch(io) { current.close() }
+        }
         connectJob = viewModelScope.launch {
             _state.update { it.copy(connection = Connection.Connecting, message = null) }
             try {
                 val client = withContext(io) {
-                    RemoteClient(tv.host, identity(), listener).also { it.connect() }
+                    newClient(tv.host).also { it.connect() }
                 }
                 remote = client
+                reconnectAttempts = 0
+                flushPending(client)
             } catch (e: NotPairedException) {
+                pending.clear()
                 _state.update { it.copy(connection = Connection.Disconnected) }
                 startPairing()
             } catch (e: Exception) {
+                pending.clear()
                 _state.update { it.copy(connection = Connection.Disconnected, message = friendly(e)) }
             }
         }
     }
 
     private fun disconnect() {
+        pending.clear()
         connectJob?.cancel()
         remote?.let { r -> viewModelScope.launch(io) { r.close() } }
         remote = null
         _state.update { it.copy(connection = Connection.Disconnected) }
+    }
+
+    /** A client whose "disconnected" event only counts while it is the current connection. */
+    private fun newClient(host: String): RemoteClient {
+        lateinit var client: RemoteClient
+        client = RemoteClient(host, identity(), object : RemoteListener by listener {
+            override fun onDisconnected(error: Throwable?) {
+                if (remote === client) listener.onDisconnected(error)
+            }
+        })
+        return client
     }
 
     private val listener = object : RemoteListener {
@@ -177,8 +210,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
         override fun onDisconnected(error: Throwable?) {
             _state.update { it.copy(connection = Connection.Disconnected) }
             remote = null
-            // The TV drops idle connections and goes away in standby: retry quietly.
-            if (error != null && foreground) viewModelScope.launch { delay(1500); if (foreground) connect() }
+            // The connection dropped (Wi-Fi hiccup, TV standby...): reconnect at once, then back off.
+            if (error != null && foreground) viewModelScope.launch {
+                delay(RECONNECT_DELAYS_MS[minOf(reconnectAttempts++, RECONNECT_DELAYS_MS.lastIndex)])
+                if (foreground) connect()
+            }
         }
     }
 
@@ -258,15 +294,35 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
         if (remote?.isConnected != true) connect()
     }
 
+    /**
+     * Runs [action] on the TV connection. While (re)connecting, presses are kept and sent
+     * as soon as the connection is up, instead of being lost.
+     */
     private fun send(action: (RemoteClient) -> Unit) {
         val r = remote
-        if (r == null || !r.isConnected) {
+        if (r == null || !r.isAlive()) {
+            pending.addLast(System.currentTimeMillis() to action)
             connect()
             return
         }
         viewModelScope.launch(io) {
-            runCatching { action(r) }.onFailure { connect() }
+            runCatching { action(r) }.onFailure {
+                // The connection broke under us: retry this press after reconnecting.
+                withContext(Dispatchers.Main) {
+                    pending.addLast(System.currentTimeMillis() to action)
+                    connect()
+                }
+            }
         }
+    }
+
+    private fun flushPending(client: RemoteClient) {
+        val now = System.currentTimeMillis()
+        // Presses older than a few seconds would surprise more than help.
+        val actions = pending.filter { now - it.first <= PENDING_MAX_AGE_MS }.map { it.second }
+        pending.clear()
+        if (actions.isEmpty()) return
+        viewModelScope.launch(io) { actions.forEach { runCatching { it(client) } } }
     }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
@@ -295,5 +351,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
         stopSearch()
         cancelPairing()
         remote?.close()
+    }
+
+    private companion object {
+        /** How long the connection is kept when the app goes to the background. */
+        const val BACKGROUND_GRACE_MS = 3 * 60_000L
+        const val PENDING_MAX_AGE_MS = 4_000L
+        val RECONNECT_DELAYS_MS = longArrayOf(0, 500, 1_500, 3_000)
     }
 }
