@@ -28,13 +28,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.Input
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -55,6 +55,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -89,13 +90,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -453,10 +457,20 @@ private fun DigitsSheet(k: (Int) -> Unit, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * Live keyboard: what is typed here appears at once in the text field selected on the TV,
+ * and what the TV field contains (also when typed on the TV) shows here.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun KeyboardSheet(vm: RemoteActions, onDismiss: () -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
+    val tvText by vm.tvText.collectAsStateWithLifecycle()
+    val tvLabel by vm.tvTextLabel.collectAsStateWithLifecycle()
+    var field by remember { mutableStateOf(TextFieldValue(tvText, TextRange(tvText.length))) }
+    // The TV changed the text (its own keyboard, or a correction): show it, cursor at the end.
+    LaunchedEffect(tvText) {
+        if (tvText != field.text) field = TextFieldValue(tvText, TextRange(tvText.length))
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
@@ -466,31 +480,35 @@ private fun KeyboardSheet(vm: RemoteActions, onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "Sélectionne d'abord un champ de texte sur la télé (recherche, mot de passe Wi-Fi…), " +
-                    "puis tape ici et appuie sur Envoyer.",
+                "Sélectionne d'abord un champ de texte sur la télé (recherche, mot de passe Wi-Fi…). " +
+                    "Ce que tu tapes ici s'affiche directement sur la télé, et inversement.",
                 color = Palette.Muted, fontSize = 13.sp,
             )
             OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text("Texte à envoyer") },
+                value = field,
+                onValueChange = {
+                    field = it
+                    if (it.text != tvText) vm.editText(it.text)
+                },
+                label = { Text(tvLabel ?: "Texte sur la télé") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { vm.typeText(text); text = "" }),
+                trailingIcon = {
+                    if (field.text.isNotEmpty()) {
+                        IconButton(onClick = { field = TextFieldValue(""); vm.editText("") }) {
+                            Icon(Icons.Rounded.Close, "Tout effacer")
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { vm.key(KeyCodes.ENTER) }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PressKey({ vm.typeText(text); text = "" }, Modifier.weight(2f).height(52.dp), RoundedCornerShape(14.dp),
-                    Palette.Accent, label = "Envoyer") {
-                    Text("Envoyer", fontWeight = FontWeight.Medium, color = Color.White)
-                }
-                PressKey({ vm.key(KeyCodes.DEL) }, Modifier.weight(1f).height(52.dp), RoundedCornerShape(14.dp),
-                    repeat = true, label = "Effacer") {
-                    Icon(Icons.AutoMirrored.Rounded.Backspace, null)
-                }
-                PressKey({ vm.key(KeyCodes.ENTER) }, Modifier.weight(1f).height(52.dp), RoundedCornerShape(14.dp),
-                    label = "Entrée") {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardReturn, null)
+            PressKey({ vm.key(KeyCodes.ENTER) }, Modifier.fillMaxWidth().height(52.dp), RoundedCornerShape(14.dp),
+                Palette.Accent, label = "Valider sur la télé") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardReturn, null, tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Valider sur la télé", fontWeight = FontWeight.Medium, color = Color.White)
                 }
             }
         }

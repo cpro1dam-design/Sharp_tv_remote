@@ -35,6 +35,8 @@ Tout tient sur un seul écran, sans défiler ; la taille des boutons s'adapte au
 - Lecture/pause, avance/retour rapide, précédent/suivant
 - En bas : sourdine, pavé numérique, clavier
 - Pavé numérique (avec guide des programmes) et clavier : s'ouvrent en volet par le bas
+- Clavier **en direct** : ce que tu tapes s'affiche aussitôt dans le champ de texte sélectionné
+  sur la télé, et ce que contient ce champ (même tapé sur la télé) s'affiche sur le téléphone
 
 ### Si SmartTube ne s'ouvre pas directement
 

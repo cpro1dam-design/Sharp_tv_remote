@@ -14,6 +14,7 @@ kotlin {
 
 dependencies {
     api("org.bouncycastle:bcpkix-jdk18on:1.84")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     testImplementation(kotlin("test"))
 }
 

@@ -18,6 +18,11 @@ interface RemoteListener {
     fun onPowerChanged(isOn: Boolean) {}
     fun onVolumeChanged(volume: VolumeInfo) {}
     fun onCurrentApp(packageName: String) {}
+    /**
+     * A text field got focus on the TV ([newField] true), or the TV reports the content of
+     * the focused field, e.g. after each edit. [value] is null when the TV did not send it.
+     */
+    fun onTextField(value: String?, label: String?, newField: Boolean) {}
     /** The connection is gone; [error] is null when [RemoteClient.close] was called. */
     fun onDisconnected(error: Throwable?) {}
 }
@@ -130,6 +135,9 @@ class RemoteClient(
         })
     }
 
+    /** Deletes [count] characters before the cursor of the focused text field. */
+    fun deleteChars(count: Int) = repeat(count) { sendKey(KeyCodes.DEL) }
+
     /** Opens an app on the TV from a deep link, e.g. `https://www.youtube.com`. */
     fun openLink(url: String) =
         send(ProtoWriter().message(F_APP_LINK_LAUNCH) { string(1, url) })
@@ -171,11 +179,16 @@ class RemoteClient(
                 hasImeCounter = imeCounter != 0L
                 hasImeFieldCounter = imeFieldCounter != 0L
                 app?.string(12)?.let { listener.onCurrentApp(it) }
+                inject.message(2)?.let { status ->
+                    if (status.int(1) != 0L) listener.onTextField(status.string(2), status.string(6), newField = true)
+                }
             }
-            // Sent when the TV shows its on-screen keyboard.
+            // Sent when the TV shows its keyboard and after each edit, with the field's full content
+            // and a new field counter that the next edit must use.
             msg.has(F_IME_SHOW_REQUEST) -> msg.message(F_IME_SHOW_REQUEST)?.message(2)?.let { status ->
                 imeFieldCounter = status.int(1)
                 hasImeFieldCounter = true
+                listener.onTextField(status.string(2) ?: "", status.string(6), newField = false)
             }
             msg.has(F_IME_BATCH_EDIT) -> msg.message(F_IME_BATCH_EDIT)?.let { edit ->
                 if (!hasImeCounter) imeCounter = edit.int(1)

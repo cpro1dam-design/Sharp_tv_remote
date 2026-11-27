@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import tvremote.core.ClientIdentity
 import tvremote.core.InvalidCodeException
 import tvremote.core.KeyCodes
+import tvremote.core.LiveText
 import tvremote.core.NotPairedException
 import tvremote.core.PairingClient
 import tvremote.core.RemoteClient
@@ -66,7 +67,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
     private var connectJob: Job? = null
     private var foreground = false
 
+    private val liveText = LiveText(viewModelScope, io, { remote })
+    override val tvText: StateFlow<String> = liveText.text
+    override val tvTextLabel: StateFlow<String?> = liveText.label
+
     init {
+        liveText.start()
         prefs.edit().apply { (0..3).forEach { remove("app_$it") } }.apply()
         val host = prefs.getString("host", null)
         if (host != null) {
@@ -158,8 +164,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
     }
 
     private val listener = object : RemoteListener {
-        override fun onReady(info: TvInfo) =
+        override fun onReady(info: TvInfo) {
+            liveText.reset()
             _state.update { it.copy(connection = Connection.Connected, tvInfo = info, message = null) }
+        }
+
+        override fun onTextField(value: String?, label: String?, newField: Boolean) =
+            liveText.onTvField(value, label, newField)
 
         override fun onVolumeChanged(volume: VolumeInfo) = _state.update { it.copy(volume = volume) }
 
@@ -242,7 +253,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
     }
 
 
-    override fun typeText(text: String) = send { it.sendText(text) }
+    override fun editText(text: String) {
+        liveText.onPhoneEdit(text)
+        if (remote?.isConnected != true) connect()
+    }
 
     private fun send(action: (RemoteClient) -> Unit) {
         val r = remote

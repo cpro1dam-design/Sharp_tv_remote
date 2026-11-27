@@ -62,6 +62,23 @@ class ProtocolTest {
     }
 
     @Test
+    fun `text diff`() {
+        assertEquals(0 to "abc", LiveText.diff("", "abc"))
+        assertEquals(0 to "d", LiveText.diff("abc", "abcd"))
+        assertEquals(2 to "", LiveText.diff("abcd", "ab"))
+        assertEquals(2 to "Xcd", LiveText.diff("abcd", "abXcd"))
+        assertEquals(1 to "😃", LiveText.diff("a😀", "a😃")) // emoji: one character, two chars in Java
+    }
+
+    private fun eventually(timeoutMs: Long = 5000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            check(System.currentTimeMillis() < deadline) { "condition not met in time" }
+            Thread.sleep(20)
+        }
+    }
+
+    @Test
     fun `pairing then remote session against a fake TV`() {
         val tv = FakeTv()
         try {
@@ -83,11 +100,17 @@ class ProtocolTest {
             val volume = CountDownLatch(1)
             val app = CountDownLatch(1)
             var tvInfo: TvInfo? = null
+            var remoteRef: RemoteClient? = null
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+            val live = LiveText(scope, kotlinx.coroutines.Dispatchers.IO, { remoteRef })
+            live.start()
             val remote = RemoteClient("127.0.0.1", phone, object : RemoteListener {
                 override fun onReady(info: TvInfo) { tvInfo = info; ready.countDown() }
                 override fun onVolumeChanged(volume: VolumeInfo) {
                     if (volume.level == 12 && volume.max == 100) volumeLatch.countDown()
                 }
+                override fun onTextField(value: String?, label: String?, newField: Boolean) =
+                    live.onTvField(value, label, newField)
                 override fun onCurrentApp(packageName: String) {
                     if (packageName == "org.smarttube.stable") appLatch.countDown()
                 }
@@ -95,6 +118,7 @@ class ProtocolTest {
                 private val appLatch = app
             }, tv.remotePort)
             remote.connect()
+            remoteRef = remote
             assertTrue(ready.await(5, TimeUnit.SECONDS))
             assertEquals(TvInfo("FakeTV", "Sharp", "5.0"), tvInfo)
             remote.sendKey(KeyCodes.VOLUME_UP)
@@ -113,6 +137,26 @@ class ProtocolTest {
             assertTrue(app.await(5, TimeUnit.SECONDS))
             remote.sendText("Héllo ça")
             assertEquals(listOf<Any?>(5L, 9L, 1L, 8L, 8L, "Héllo ça"), tv.typed.poll(5, TimeUnit.SECONDS))
+
+            // Live text: the TV's echo shows on the phone...
+            eventually { live.text.value == "Héllo ça" }
+            assertEquals("Rechercher", live.label.value)
+            // ...typing on the phone, slowly then quickly, reaches the TV...
+            live.onPhoneEdit("Héllo ça v"); live.onPhoneEdit("Héllo ça va")
+            eventually { tv.fieldText() == "Héllo ça va" }
+            for (end in " bien ? 😀".indices) live.onPhoneEdit("Héllo ça va" + " bien ? 😀".substring(0, end + 1))
+            eventually { tv.fieldText() == "Héllo ça va bien ? 😀" && live.text.value == "Héllo ça va bien ? 😀" }
+            // ...deleting too...
+            live.onPhoneEdit("Héllo")
+            eventually { tv.fieldText() == "Héllo" && live.text.value == "Héllo" }
+            live.onPhoneEdit("Hello")
+            eventually { tv.fieldText() == "Hello" }
+            // ...and what is typed on the TV shows on the phone.
+            tv.typeOnTv("Bonjour")
+            eventually { live.text.value == "Bonjour" }
+            live.onPhoneEdit("")
+            eventually { tv.fieldText() == "" && live.text.value == "" }
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             remote.close()
 
             // An unknown phone is refused.
@@ -213,10 +257,40 @@ private class FakeTv : AutoCloseable {
         return d.digest()
     }
 
+    // The focused text field: edits are appended at the end; each change renumbers the
+    // field and is echoed with the full content (what real TVs do).
+    private val fieldLock = Any()
+    val field = StringBuilder()
+    private var fieldCounter = 9L
+    @Volatile private var remoteOut: java.io.OutputStream? = null
+
+    private fun sendRemote(w: ProtoWriter) = synchronized(fieldLock) { Framing.write(remoteOut!!, w.toByteArray()) }
+
+    private fun echoField() {
+        Thread.sleep(30) // the TV takes a moment
+        synchronized(fieldLock) {
+            fieldCounter++
+            val text = field.toString()
+            val len = text.codePointCount(0, text.length)
+            sendRemote(ProtoWriter().message(22) {
+                message(2) { int(1, fieldCounter); string(2, text); int(3, len); int(4, len); string(6, "Rechercher") }
+            })
+        }
+    }
+
+    /** The user types on the TV itself (on-screen keyboard). */
+    fun typeOnTv(text: String) {
+        synchronized(fieldLock) { field.setLength(0); field.append(text) }
+        echoField()
+    }
+
+    fun fieldText() = synchronized(fieldLock) { field.toString() }
+
     private fun serveRemote(s: SSLSocket) = s.use {
         val clientKey = s.session.peerCertificates.first().publicKey as RSAPublicKey
         if (clientKey.modulus !in paired) return
-        fun send(w: ProtoWriter) = Framing.write(s.outputStream, w.toByteArray())
+        remoteOut = s.outputStream
+        fun send(w: ProtoWriter) = sendRemote(w)
         // Advertise every feature, voice included: the client must not ask for voice.
         send(ProtoWriter().message(1) { int(1, 1023); message(2) { string(1, "FakeTV"); string(2, "Sharp"); string(6, "5.0") } })
         configuredFeatures = ProtoMessage.parse(Framing.read(s.inputStream)).message(1)!!.int(1)
@@ -238,10 +312,21 @@ private class FakeTv : AutoCloseable {
                     val info = edit.message(3)!!
                     val status = info.message(2)!!
                     typed.put(listOf(edit.int(1), edit.int(2), info.int(1), status.int(1), status.int(2), status.string(3)))
+                    // An edit carrying a stale field counter is ignored, as on a real TV.
+                    val applied = synchronized(fieldLock) {
+                        (edit.int(2) == fieldCounter).also { if (it) field.append(status.string(3)) }
+                    }
+                    if (applied) echoField()
                 }
                 m.has(10) -> {
                     val k = m.message(10)!!
                     check(k.int(2) == 3L)
+                    if (k.int(1) == KeyCodes.DEL.toLong()) {
+                        synchronized(fieldLock) {
+                            if (field.isNotEmpty()) field.setLength(field.offsetByCodePoints(field.length, -1))
+                        }
+                        echoField()
+                    }
                     onKey(k.int(1).toInt()); keyCount.release()
                 }
             }
