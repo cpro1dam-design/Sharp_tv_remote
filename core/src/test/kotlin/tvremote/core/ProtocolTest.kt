@@ -62,6 +62,18 @@ class ProtocolTest {
     }
 
     @Test
+    fun `sharp infrared frames`() {
+        val power = SharpIr.patternFor(KeyCodes.POWER)!!
+        assertEquals(67, power.size)
+        assertEquals(listOf(9000, 4500), power.take(2))
+        // Decode the 32 bits back: 00 7F 0A F5, least significant bit first.
+        val bits = (0 until 32).map { power[3 + 2 * it] > 1000 }
+        val bytes = bits.chunked(8).map { byte -> byte.foldIndexed(0) { i, acc, on -> if (on) acc or (1 shl i) else acc } }
+        assertEquals(listOf(0x00, 0x7F, 0x0A, 0xF5), bytes)
+        assertEquals(null, SharpIr.patternFor(KeyCodes.HOME))
+    }
+
+    @Test
     fun `text diff`() {
         assertEquals(0 to "abc", LiveText.diff("", "abc"))
         assertEquals(0 to "d", LiveText.diff("abc", "abcd"))

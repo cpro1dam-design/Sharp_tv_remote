@@ -44,6 +44,16 @@ Le bouton SmartTube envoie un lien YouTube que SmartTube sait ouvrir. Si l'appli
 YouTube officielle est aussi installée, la télé peut demander laquelle utiliser :
 choisis **SmartTube** puis **Toujours**.
 
+### Infrarouge (automatique)
+
+Si le téléphone a un émetteur infrarouge (beaucoup de Xiaomi, Redmi, Poco ; pas les
+Samsung récents), l'appli le détecte toute seule. Quand la télé n'est pas joignable en
+Wi-Fi (éteinte, en veille profonde, reconnexion en cours), les touches marche/arrêt,
+volume, sourdine, source, flèches, OK, retour, menu et infos partent en infrarouge :
+pointe alors le téléphone vers la télé. L'état affiche « · infrarouge » dans ce cas.
+Codes : protocole NEC des Sharp Aquos européennes (base Flipper-IRDB), à confirmer sur
+chaque modèle.
+
 ## Limites connues
 
 - **Allumer la télé depuis le téléphone** ne marche que si la télé garde le Wi-Fi

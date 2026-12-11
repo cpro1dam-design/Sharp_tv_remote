@@ -9,10 +9,13 @@ package tvremote.app
 data class AppSlot(val name: String, val link: String)
 
 val APP_SLOTS = listOf(
-    // SmartTube handles youtube://play; without a video id it just opens its home screen.
-    AppSlot("SmartTube", "youtube://play"),
+    // SmartTube handles youtube://play (the official YouTube app does not). It opens its home
+    // screen without an error only for a link ending in ".com" that names no video, channel or
+    // playlist (SplashPresenter / IntentExtractor.isRootUrl in SmartTube's sources).
+    AppSlot("SmartTube", "youtube://play/www.youtube.com"),
     AppSlot("Netflix", "https://www.netflix.com/title"),
-    // VLC's own "open the app" link (vlc:// is for playing a stream).
-    AppSlot("VLC", "vlclauncher://org.videolan.vlc"),
+    // VLC's Android TV channel link: the /startapp path opens the app (StartActivity in VLC's
+    // sources). Without it VLC does nothing, which only looked fine when VLC was already open.
+    AppSlot("VLC", "vlclauncher://org.videolan.vlc/startapp"),
     AppSlot("Disney+", "https://www.disneyplus.com"),
 )

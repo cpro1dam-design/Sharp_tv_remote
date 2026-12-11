@@ -46,6 +46,8 @@ data class UiState(
     val pairingReady: Boolean = false,
     val tvInfo: TvInfo? = null,
     val volume: VolumeInfo? = null,
+    /** The phone has an infrared emitter (backup when Wi-Fi can't reach the TV). */
+    val irAvailable: Boolean = false,
     val message: String? = null,
 )
 
@@ -71,12 +73,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
     /** Presses made while not connected, with their time (main thread only). */
     private val pending = ArrayDeque<Pair<Long, (RemoteClient) -> Unit>>()
 
+    private val ir = IrBlaster(app)
     private val liveText = LiveText(viewModelScope, io, { remote })
     override val tvText: StateFlow<String> = liveText.text
     override val tvTextLabel: StateFlow<String?> = liveText.label
 
     init {
         liveText.start()
+        _state.update { it.copy(irAvailable = ir.available) }
         prefs.edit().apply { (0..3).forEach { remove("app_$it") } }.apply()
         val host = prefs.getString("host", null)
         if (host != null) {
@@ -274,7 +278,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app), RemoteActions {
 
     // ---- commands ---------------------------------------------------------
 
-    override fun key(code: Int) = send { it.sendKey(code) }
+    override fun key(code: Int) {
+        val r = remote
+        // Not reachable over Wi-Fi (TV off, connecting...): use infrared if the phone has it.
+        if ((r == null || !r.isAlive()) && ir.hasCode(code)) {
+            viewModelScope.launch(Dispatchers.IO) { ir.send(code) }
+            connect()
+            return
+        }
+        send { it.sendKey(code) }
+    }
 
     override fun openApp(slot: Int) {
         val link = APP_SLOTS[slot].link

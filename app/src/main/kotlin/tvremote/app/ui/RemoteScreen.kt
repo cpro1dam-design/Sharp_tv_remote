@@ -230,6 +230,9 @@ private fun Header(state: UiState, vm: RemoteActions, k: (Int) -> Unit) {
             Connection.Connected -> Palette.Ok to "Connectée"
             Connection.Connecting -> Palette.Yellow to "Connexion…"
             Connection.Disconnected -> Palette.Muted to "Déconnectée"
+        }.let { (dot, text) ->
+            // With an IR emitter, keys still work (by infrared) while Wi-Fi is down.
+            if (state.irAvailable && state.connection != Connection.Connected) dot to "$text · infrarouge" else dot to text
         }
         Column(
             Modifier
