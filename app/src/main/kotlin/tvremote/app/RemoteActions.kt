@@ -20,4 +20,6 @@ interface RemoteActions {
     val tvTextLabel: StateFlow<String?>
     /** The phone's text field changed: mirror it on the TV, live. */
     fun editText(text: String)
+    /** Switches the remote notification (usable outside the app) on or off. */
+    fun setNotificationEnabled(enabled: Boolean)
 }

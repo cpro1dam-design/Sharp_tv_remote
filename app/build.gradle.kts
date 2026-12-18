@@ -11,17 +11,31 @@ android {
         applicationId = "io.github.cpro1dam.tvremote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "2.3"
+        versionCode = 15
+        versionName = "2.4"
+    }
+
+    // A fixed key (app/signing/, not committed): every build signed with it can be installed
+    // over the previous one without losing the pairing. Without it, the debug key is used.
+    val fixedKey = file("signing/telecommande.jks")
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("signing/telecommande.jks")
+            storePassword = "telecommande-tv"
+            keyAlias = "telecommande"
+            keyPassword = "telecommande-tv"
+        }
     }
 
     buildTypes {
+        debug {
+            if (fixedKey.exists()) signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so the APK installs directly; see README.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (fixedKey.exists()) "fixed" else "debug")
         }
     }
 

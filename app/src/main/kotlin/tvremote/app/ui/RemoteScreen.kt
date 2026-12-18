@@ -1,5 +1,18 @@
 package tvremote.app.ui
 
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.Switch
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.widget.Toast
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -217,11 +230,30 @@ fun RemoteScreen(state: UiState, vm: RemoteActions) {
 
 /**
  * Top row: power, the TV name and connection status, source.
- * Tapping the TV name offers to switch to another TV.
+ * Tapping the TV name opens a menu: the remote notification switch, and changing TV.
  */
 @Composable
 private fun Header(state: UiState, vm: RemoteActions, k: (Int) -> Unit) {
     var confirmChange by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    // Android 13+ asks before an app may show notifications.
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        vm.setNotificationEnabled(true)
+        if (!granted) {
+            Toast.makeText(context, "Autorise les notifications de l'appli dans les réglages d'Android pour voir la télécommande.", Toast.LENGTH_LONG).show()
+        }
+    }
+    fun toggleNotification() {
+        val enable = !state.notificationEnabled
+        if (enable && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            vm.setNotificationEnabled(enable)
+        }
+    }
     val name = state.tv?.name ?: "Télé"
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         RoundKey(Icons.Rounded.PowerSettingsNew, "Marche / arrêt", 46, Palette.Power) { k(KeyCodes.POWER) }
@@ -234,11 +266,12 @@ private fun Header(state: UiState, vm: RemoteActions, k: (Int) -> Unit) {
             // With an IR emitter, keys still work (by infrared) while Wi-Fi is down.
             if (state.irAvailable && state.connection != Connection.Connected) dot to "$text · infrarouge" else dot to text
         }
+        Box(Modifier.weight(1f)) {
         Column(
             Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(12.u))
-                .clickable(onClickLabel = "Changer de télé") { confirmChange = true }
+                .clickable(onClickLabel = "Options de la télé") { menuOpen = true }
                 .padding(vertical = 4.u),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -252,6 +285,25 @@ private fun Header(state: UiState, vm: RemoteActions, k: (Int) -> Unit) {
                 Spacer(Modifier.width(5.u))
                 Text(label, color = Palette.Muted, fontSize = 11.t)
             }
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Palette.Surface) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text("Notification de télécommande")
+                        Text("Pause, accueil, son… sans ouvrir l'appli", color = Palette.Muted, fontSize = 12.sp)
+                    }
+                },
+                leadingIcon = { Icon(Icons.Rounded.Notifications, null) },
+                trailingIcon = { Switch(checked = state.notificationEnabled, onCheckedChange = { toggleNotification() }) },
+                onClick = { toggleNotification() },
+            )
+            DropdownMenuItem(
+                text = { Text("Changer de télé…") },
+                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null) },
+                onClick = { menuOpen = false; confirmChange = true },
+            )
+        }
         }
         Spacer(Modifier.width(10.u))
         RoundKey(Icons.AutoMirrored.Rounded.Input, "Source", 46) { k(KeyCodes.TV_INPUT) }

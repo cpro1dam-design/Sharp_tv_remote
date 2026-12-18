@@ -71,4 +71,5 @@ chaque modèle.
 - `app/` : l'appli Android (Jetpack Compose)
 
 Compiler : `./gradlew :core:test :app:assembleRelease` (Android SDK nécessaire).
-L'APK de sortie est signé avec la clé de debug, pour une installation directe.
+Si une clé fixe est présente dans `app/signing/telecommande.jks` (non versionnée), l'APK est signé
+avec elle et chaque version s'installe par-dessus la précédente ; sinon, la clé de debug est utilisée.
