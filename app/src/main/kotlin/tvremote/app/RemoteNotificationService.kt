@@ -43,15 +43,16 @@ class RemoteNotificationService : Service() {
         super.onCreate()
         conn = TvConnection.get(this)
         createChannel()
-        session = MediaSession(this, "TelecommandeTV").apply {
-            setCallback(callback)
-            setPlaybackState(playbackState())
-            setSessionActivity(openAppIntent())
-            useTvVolume(null)
-            isActive = true
-        }
-        if (!runCatching { startInForeground() }.isSuccess) {
-            // Android refused (e.g. restricted from the background): give up quietly.
+        // Assign first: setting the TV volume below uses the session.
+        session = MediaSession(this, "TelecommandeTV")
+        session.setCallback(callback)
+        session.setPlaybackState(playbackState())
+        session.setSessionActivity(openAppIntent())
+        useTvVolume(null)
+        session.isActive = true
+        runCatching { startInForeground() }.onFailure {
+            // Android refused: keep a trace for the app to show, and stop.
+            CrashLog.record(this, it)
             stopSelf()
             return
         }
@@ -247,11 +248,19 @@ class RemoteNotificationService : Service() {
         private fun setEnabled(context: Context, enabled: Boolean) =
             context.getSharedPreferences("tv", Context.MODE_PRIVATE).edit().putBoolean(PREF_ENABLED, enabled).apply()
 
-        /** Switches the notification on (and remembers it). Needs a chosen TV. */
-        fun start(context: Context) {
+        /**
+         * Switches the notification on (and remembers it). Needs a chosen TV.
+         * From the app, a plain start is enough (the app is in the foreground) and, unlike a
+         * foreground-service start, can't get the app killed if Android refuses the
+         * notification; after a reboot there is no app on screen, so a foreground start is used.
+         */
+        fun start(context: Context, fromBackground: Boolean = false) {
             setEnabled(context, true)
             if (TvConnection.get(context).tv.value == null) return
-            runCatching { context.startForegroundService(Intent(context, RemoteNotificationService::class.java)) }
+            val intent = Intent(context, RemoteNotificationService::class.java)
+            runCatching {
+                if (fromBackground) context.startForegroundService(intent) else context.startService(intent)
+            }.onFailure { CrashLog.record(context, it) }
         }
 
         /** Removes the notification; [keepEnabled] keeps the switch on (e.g. while changing TV). */
@@ -264,7 +273,7 @@ class RemoteNotificationService : Service() {
     /** Brings the notification back after a reboot or an app update, if it was switched on. */
     class Restarter : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (isEnabled(context)) start(context)
+            if (isEnabled(context)) start(context, fromBackground = true)
         }
     }
 }
